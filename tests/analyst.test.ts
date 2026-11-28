@@ -83,7 +83,8 @@ describe("games", () => {
     expect(out.top_players).toBeUndefined();
     const bos = out.box.home;
     expect(bos.starters.map((l: string) => l.split(" ").slice(0, 2).join(" "))).toEqual(["Jayson Tatum", "Jaylen Brown"]);
-    expect(bos.bench).toEqual(["Payton Pritchard 22m · 14 pts 3 reb 5 ast 0 stl 0 blk 1 tov 0 pf · FG 5-9 3P 4-7 FT 0-0 · +6"]);
+    // Game Score: 14 + 0.4×5 − 0.7×9 + 0.7×5 − 1 = 12.2 (the fixture's team line has no totals, so no usage)
+    expect(bos.bench).toEqual(["Payton Pritchard 22m · 14 pts 3 reb 5 ast 0 stl 0 blk 1 tov 0 pf · FG 5-9 3P 4-7 FT 0-0 · +6 · GmSc 12.2"]);
     expect(bos.dnp).toEqual(["Xavier Tillman (Coach's Decision)"]);
     expect(bos.starters_totals).toMatchObject({ players: 2, pts: 55, fg: "20-40" });
     // 14 pts on 9 FGA, 0 FTA: TS% = 14 / 18; eFG% = (5 + 2) / 9

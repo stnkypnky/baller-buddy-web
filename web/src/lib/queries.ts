@@ -6,6 +6,7 @@ import type {
   AbsenceNote,
   Compare,
   GameBox,
+  PeriodBox,
   GameStory,
   HistoryRow,
   Leaders,
@@ -173,6 +174,25 @@ export function useGameBox(source: "nba" | "espn", id?: string | null) {
     gcTime: 2 * 60_000,
     refetchInterval: (q) => (q.state.data && !q.state.data.final ? 20_000 : false),
     refetchIntervalInBackground: false,
+  });
+}
+
+/**
+ * A game's per-period box (from play-by-play), loaded only when asked for.
+ * `until` stops it at a moment of the game, for spoiler-free replays.
+ */
+export function useGamePeriods(source: "nba" | "espn", id?: string | null, until?: number | null, enabled = true) {
+  const u = until ?? null;
+  return useQuery({
+    queryKey: ["gameperiods", source, id, u],
+    queryFn: () => api<PeriodBox>(source === "nba" ? `/game/${id}/periods` : `/live/${id}/periods${u !== null ? `?until=${u}` : ""}`),
+    enabled: !!id && enabled,
+    staleTime: (q) => (q.state.data && q.state.data.state !== "in" ? Infinity : 0),
+    gcTime: 2 * 60_000,
+    refetchInterval: (q) => (q.state.data?.state === "in" && u === null ? 20_000 : false),
+    refetchIntervalInBackground: false,
+    // stepping a replay forward keeps the last view up instead of flashing a skeleton
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === id ? prev : undefined),
   });
 }
 

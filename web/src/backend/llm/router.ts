@@ -207,7 +207,14 @@ export interface ChatRequest {
   data_digests?: string[] | null;
   web?: boolean;
   event_id?: string | null;
+  /** Recap of a replay paused at this moment (game seconds elapsed). */
+  until?: number | null;
 }
+
+// Appended to the recap prompt when the fan is watching a replay.
+const RECAP_PAUSED =
+  " The fan is watching a replay paused at the moment in the data. Treat that moment as now: never say or hint " +
+  "how the game ends, who wins, or anything after it, and don't call the game over.";
 
 export interface SseEvent {
   event: string;
@@ -251,6 +258,7 @@ export async function buildSystem(req: ChatRequest, cache: Cache, withTools: boo
       const focus = team || req.focus !== "team" ? req.focus : "league";
       extra = " " + BRIEF_FOCUS[focus].replaceAll("{team}", team);
     }
+    if (mode === "recap" && typeof req.until === "number") extra = RECAP_PAUSED;
     return `${persona}\n\n${MODE_PROMPTS[mode]}${extra}`;
   }
   const rules = size === "small" ? SMALL_RULES : req.web ? CHAT_RULES : CHAT_RULES.replace("; anything else → web_search", "");
@@ -415,7 +423,10 @@ async function serverContext(req: ChatRequest, cache: Cache) {
     const teamId = req.team_id;
     return news.headlinesBrief(await news.hub(teamId, cache), teamId ? getTeamName(teamId) : "", req.focus);
   }
-  if (req.mode === "recap" && req.event_id) return pulse.recapContext(req.event_id);
+  if (req.mode === "recap" && req.event_id) {
+    const until = typeof req.until === "number" && Number.isFinite(req.until) && req.until >= 0 ? req.until : null;
+    return pulse.recapContext(req.event_id, until);
+  }
   return "";
 }
 

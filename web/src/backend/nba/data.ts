@@ -2,6 +2,7 @@
  *  statsGet() (serialized + spaced), plus ESPN. Fetch bodies throw on failure
  *  so network errors are never cached (Cache.getOrFetch returns the fallback). */
 
+import { gameScore as advGameScore } from "../../../../shared/advanced";
 import type { Cache } from "../cache";
 import { cache as appCache, localIsoDate, Memo } from "../cache";
 import {
@@ -817,15 +818,7 @@ export function fetchUpcomingGames(cache: Cache, days = UPCOMING_DAYS): Promise<
 }
 
 /** Hollinger Game Score from a BoxScoreTraditionalV3 statistics dict. */
-function gameScore(st: Record<string, unknown>) {
-  const f = (k: string) => num(st[k]);
-  return (
-    f("points") + 0.4 * f("fieldGoalsMade") - 0.7 * f("fieldGoalsAttempted") -
-    0.4 * (f("freeThrowsAttempted") - f("freeThrowsMade")) + 0.7 * f("reboundsOffensive") +
-    0.3 * f("reboundsDefensive") + f("steals") + 0.7 * f("assists") + 0.7 * f("blocks") -
-    0.4 * f("foulsPersonal") - f("turnovers")
-  );
-}
+const gameScore = (st: Record<string, unknown>) => advGameScore(v3Stats(st));
 
 /** Single-game 'Game Story': quarter line scores, per-player Game Scores and
  *  venue trivia (V3 endpoints). Final games never change -> no TTL. */
@@ -875,7 +868,7 @@ export async function fetchGameBreakdown(gameId: string, cache: Cache) {
           stl: int(st.steals),
           blk: int(st.blocks),
           pm: int(st.plusMinusPoints),
-          gmsc: round(gameScore(st), 1),
+          gmsc: gameScore(st),
         });
       }
       players.sort((a, b) => b.gmsc - a.gmsc);
@@ -1219,13 +1212,15 @@ export async function fetchRecentFinals(now = new Date()): Promise<RecentFinal[]
 }
 
 /** Raw ESPN game summary (box score, plays, win probability). Held a few
- *  seconds so a live game's Pulse and box polls share one request. */
+ *  seconds so a live game's Pulse and box polls share one request; a final
+ *  one longer, so stepping through a replay in Game Pulse doesn't refetch it. */
 export async function fetchEspnSummary(eventId: string | number): Promise<any> {
   const key = String(eventId);
   const hit = summaryMemo.get(key);
   if (hit) return hit;
-  const j = await getJson(ESPN_SUMMARY_URL, { params: { event: eventId }, timeout: 15 });
-  summaryMemo.set(key, j, BOX_LIVE_TTL);
+  const j = await getJson<any>(ESPN_SUMMARY_URL, { params: { event: eventId }, timeout: 15 });
+  const final = j?.header?.competitions?.[0]?.status?.type?.state === "post";
+  summaryMemo.set(key, j, final ? BOX_FINAL_TTL : BOX_LIVE_TTL);
   return j;
 }
 

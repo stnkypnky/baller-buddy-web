@@ -2,11 +2,13 @@
  *  executors wrapping the data layer. Specs are provider-neutral
  *  ({name, description, parameters}); the adapters translate them. */
 
+import * as adv from "../../../../shared/advanced";
 import type { Cache } from "../cache";
 import { currentSeason, parseSeasonType, SEASON_TYPE_FULL, SEASON_TYPE_PLAYOFFS, seasonStartYear, seasonStr } from "../config";
 import * as news from "../news";
 import * as data from "../nba/data";
 import * as history from "../nba/history";
+import * as pbp from "../nba/pbp";
 import * as services from "../nba/services";
 import { round } from "../nba/stats";
 import { ESPN_ID_TO_NAME, findTeam, getTeamAbbr, getTeamName, type Team } from "../nba/teams";
@@ -88,7 +90,14 @@ export const SPECS: ToolSpec[] = [
         type: "boolean",
         description:
           "true adds the full box score: every player who played, split into starters and bench, with each group's totals and " +
-          "shooting efficiency (eFG%, TS%), the bench's share of points and minutes, and who sat. Use it for bench, starters, rotation, depth or any player's line.",
+          "shooting efficiency (eFG%, TS%), usage and Game Score per player, the bench's share of points and minutes, and who sat. " +
+          "Use it for bench, starters, rotation, depth or any player's line.",
+      },
+      quarter: {
+        type: "integer",
+        description:
+          "One period's box: 1-4 for the quarters, 5 for OT, 6 for 2OT. Every player's line in that period plus each team's " +
+          "shooting, offensive rating and Four Factors. Use it for 'who scored in the 4th', 'third-quarter run', 'first-half' (ask 1 and 2).",
       },
     } },
   },
@@ -331,26 +340,29 @@ const boxMinutes = (min: string) => {
   return (parseInt(m, 10) || 0) + (parseInt(s, 10) || 0) / 60;
 };
 
-/** A player's game as one line (lines survive the result-size trim better than objects). */
-function boxLine(p: any) {
+/** A player's game as one line (lines survive the result-size trim better than objects).
+ *  With the team's totals and player-minutes it adds usage and Game Score. */
+function boxLine(p: any, team?: { totals: any; teamMin: number }) {
   const pm = p.pm > 0 ? `+${p.pm}` : String(p.pm);
-  return `${p.name} ${Math.round(boxMinutes(p.min))}m · ${p.pts} pts ${p.reb} reb ${p.ast} ast ${p.stl} stl ${p.blk} blk ${p.tov} tov ${p.pf} pf · ` +
-    `FG ${p.fgm}-${p.fga} 3P ${p.tpm}-${p.tpa} FT ${p.ftm}-${p.fta} · ${pm}`;
+  const min = typeof p.sec === "number" ? p.sec / 60 : boxMinutes(p.min);
+  const usg = team ? adv.usgPct(p, team.totals, min, team.teamMin) : null;
+  const extra = team ? ` · GmSc ${adv.gameScore(p)}${usg !== null ? ` USG ${usg}%` : ""}` : "";
+  return `${p.name} ${Math.round(min)}m · ${p.pts} pts ${p.reb} reb ${p.ast} ast ${p.stl} stl ${p.blk} blk ${p.tov} tov ${p.pf} pf · ` +
+    `FG ${p.fgm}-${p.fga} 3P ${p.tpm}-${p.tpa} FT ${p.ftm}-${p.fta} · ${pm}${extra}`;
 }
 
 /** A group of players' totals and shooting efficiency. */
 function unitTotals(ps: any[]) {
   const sum = (k: string) => ps.reduce((a, p) => a + (Number(p[k]) || 0), 0);
   const [pts, fgm, fga, tpm, tpa, ftm, fta, ast, tov] = ["pts", "fgm", "fga", "tpm", "tpa", "ftm", "fta", "ast", "tov"].map(sum);
-  const shots = fga + 0.44 * fta;
   return {
     players: ps.length,
     min: Math.round(ps.reduce((a, p) => a + boxMinutes(p.min), 0)),
     pts, reb: sum("reb"), ast, stl: sum("stl"), blk: sum("blk"), tov,
     fg: `${fgm}-${fga}`, three: `${tpm}-${tpa}`, ft: `${ftm}-${fta}`,
-    efg_pct: fga ? round((100 * (fgm + 0.5 * tpm)) / fga, 1) : null,
-    ts_pct: shots ? round((100 * pts) / (2 * shots), 1) : null,
-    ast_to: tov ? round(ast / tov, 2) : null,
+    efg_pct: adv.efgPct({ fgm, fga, tpm }),
+    ts_pct: adv.tsPct({ pts, fga, fta }),
+    ast_to: adv.astTo({ ast, tov }),
   };
 }
 
@@ -363,13 +375,41 @@ function boxSplit(side: any) {
   const s = unitTotals(starters);
   const b = unitTotals(bench);
   const share = (x: number, y: number) => (x + y ? round((100 * x) / (x + y), 1) : null);
+  const team = { totals: side.totals, teamMin: played.reduce((a: number, p: any) => a + boxMinutes(p.min), 0) };
   return {
     team: side.abbr,
-    starters: starters.map(boxLine),
-    bench: bench.map(boxLine),
+    starters: starters.map((p: any) => boxLine(p, team)),
+    bench: bench.map((p: any) => boxLine(p, team)),
     starters_totals: s,
     bench_totals: { ...b, pts_share_pct: share(b.pts, s.pts), min_share_pct: share(b.min, s.min) },
     dnp: side.players.filter((p: any) => p.dnp).map((p: any) => `${p.name} (${p.dnp})`),
+  };
+}
+
+/** One period of a game from the play-by-play box: each team's line, ratings and its players. */
+function quarterBox(pb: pbp.PeriodBox, q: number) {
+  const i = q - 1;
+  if (!pb.periods[i]) return { error: `This game has no ${pbp.periodLabel(q)} (periods played: ${pb.periods.join(", ")}).` };
+  const sideOut = (s: pbp.PeriodSide) => {
+    const rows = s.players.map((p) => ({ ...p.by_period[i], name: p.name })).filter((l) => l.sec > 0 || l.fga || l.fta || l.reb);
+    const team = { totals: s.by_period[i], teamMin: rows.reduce((a, r) => a + r.sec / 60, 0) };
+    const t = s.by_period[i];
+    return {
+      team: s.abbr,
+      points: t.pts,
+      team_line: `FG ${t.fgm}-${t.fga} 3P ${t.tpm}-${t.tpa} FT ${t.ftm}-${t.fta} · ${t.reb} reb ${t.ast} ast ${t.tov} tov · eFG ${adv.efgPct(t) ?? "–"}% TS ${adv.tsPct(t) ?? "–"}%`,
+      players: rows.sort((a, b) => b.sec - a.sec).map((r) => boxLine(r, team)),
+    };
+  };
+  const away = pb.away.by_period[i];
+  const home = pb.home.by_period[i];
+  const r = adv.teamRatings(away, home, pbp.periodLabel(q).startsWith("Q") ? 12 : 5);
+  return {
+    period: pbp.periodLabel(q),
+    note: "Rebuilt from play-by-play; +/- can differ from the official box by a point when subs and free throws share a moment.",
+    away: { ...sideOut(pb.away), ortg: r.away.ortg, four_factors: r.away.factors },
+    home: { ...sideOut(pb.home), ortg: r.home.ortg, four_factors: r.home.factors },
+    pace: r.away.pace,
   };
 }
 
@@ -730,13 +770,35 @@ const EXECUTORS: Record<string, Exec> = {
       throw new ToolError(raw ? `'${raw}' isn't a game id. Pass the team instead, e.g. team='Celtics'.` : "Pass a team, e.g. team='Celtics', or a game_id.");
     }
     const full = args.box === true || args.box === "true";
+    const q = args.quarter === undefined || args.quarter === null || args.quarter === "" ? null : clampInt(args.quarter, 1, 1, 10);
+    const quarterOf = async (load: () => Promise<pbp.PeriodBox>) => {
+      try {
+        return quarterBox(await load(), q!);
+      } catch (e) {
+        return { error: `Quarter splits unavailable: ${(e as Error).message}` };
+      }
+    };
     if (ref.espn) {
-      const [recap, box] = await Promise.all([pulse.recapContext(ref.id), data.fetchEspnBox(ref.id).catch(() => null)]);
-      const out: Record<string, unknown> = { game_id: `espn_${ref.id}`, game: recap };
+      const espnId = ref.id;
+      const [recap, box, quarter] = await Promise.all([
+        pulse.recapContext(espnId),
+        data.fetchEspnBox(espnId).catch(() => null),
+        q ? quarterOf(() => pbp.fetchPeriods(espnId)) : null,
+      ]);
+      const out: Record<string, unknown> = { game_id: `espn_${espnId}`, game: recap };
+      if (quarter) out.quarter = quarter;
       if (box && full) out.box = { away: boxSplit(box.away), home: boxSplit(box.home) };
-      else if (box) out.top_players = { away: topLines(box.away), home: topLines(box.home) };
+      else if (box && !quarter) out.top_players = { away: topLines(box.away), home: topLines(box.home) };
       if (note) out.note = note;
-      return [out, full ? "Pulled full box score" : "Pulled game story"];
+      return [out, quarter ? `Pulled ${pbp.periodLabel(q!)} box score` : full ? "Pulled full box score" : "Pulled game story"];
+    }
+    if (q) {
+      const nbaId = ref.id;
+      const d = structuredClone(await data.fetchGameBreakdown(nbaId, cache));
+      for (const side of ["home", "away"]) delete d[side]?.players;
+      d.quarter = await quarterOf(() => pbp.nbaGamePeriods(nbaId, cache));
+      if (note) d.note = note;
+      return [d, `Pulled ${pbp.periodLabel(q)} box score`];
     }
     const d = structuredClone(await data.fetchGameBreakdown(ref.id, cache));
     if (full) {

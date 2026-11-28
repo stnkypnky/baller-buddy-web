@@ -82,6 +82,8 @@ export interface ChatRequest {
   provider?: string;
   model?: string;
   event_id?: string;
+  /** Recap of a replay paused at this moment (game seconds elapsed). */
+  until?: number;
   data_digests?: string[];
 }
 

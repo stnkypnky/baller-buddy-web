@@ -2,7 +2,7 @@ import { Activity, ChevronLeft, ChevronRight, Radio, Tv } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { BoxScore } from "../components/BoxScore";
+import { BoxScore, GameAnalytics } from "../components/BoxScore";
 import { Button, cx, Drawer, Empty, ErrorState, Item, Panel, Segmented, Skeleton, Stagger, TeamLogo } from "../components/ui";
 import { timeLocal, yyyymmdd } from "../lib/format";
 import { useGameBox, useLive, useSelection } from "../lib/queries";
@@ -168,6 +168,7 @@ function TeamStats({ eventId }: { eventId: string }) {
   if (!data?.away || !data.home) return <Empty title="Box score unavailable" />;
   const { away, home } = data;
   return (
+    <div className="space-y-3">
     <Panel className="p-4">
       <table className="phone-scroll w-full text-[13px] tabular">
         <thead>
@@ -188,6 +189,8 @@ function TeamStats({ eventId }: { eventId: string }) {
         </tbody>
       </table>
     </Panel>
+    <GameAnalytics source="espn" id={eventId} />
+    </div>
   );
 }
 

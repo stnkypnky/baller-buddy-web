@@ -12,6 +12,7 @@ import * as usage from "./llm/usage";
 import * as music from "./music";
 import * as news from "./news";
 import * as data from "./nba/data";
+import * as pbp from "./nba/pbp";
 import * as services from "./nba/services";
 import { getTeamName, teamMeta } from "./nba/teams";
 import * as pulse from "./pulse";
@@ -85,6 +86,15 @@ function intQ(q: URLSearchParams, k: string): number {
   return parseInt(v, 10);
 }
 
+/** `until`: game seconds elapsed for a spoiler-free cutoff (absent = everything). */
+function untilQ(q: URLSearchParams): number | null {
+  const v = q.get("until");
+  if (v === null || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 6 * 3600) throw new ApiError(422, "until must be game seconds elapsed");
+  return n;
+}
+
 const pick = <T extends Record<string, unknown>>(body: unknown, allowed: string[]) =>
   Object.fromEntries(Object.entries((body ?? {}) as T).filter(([k, v]) => allowed.includes(k) && v !== null && v !== undefined));
 
@@ -138,6 +148,14 @@ route("GET", "/game/{gid}/box", async (m) => {
     throw new ApiError(502, `nba.com box score unavailable: ${(e as Error).message}`);
   }
 });
+route("GET", "/game/{gid}/periods", async (m) => {
+  if (!/^\d{10}$/.test(m.groups!.gid)) throw new ApiError(422, "bad game id");
+  try {
+    return await pbp.nbaGamePeriods(m.groups!.gid, cache);
+  } catch (e) {
+    throw new ApiError(502, `quarter stats unavailable: ${(e as Error).message}`);
+  }
+});
 route("GET", "/compare", (_m, q) => {
   const a = intQ(q, "a");
   const b = intQ(q, "b");
@@ -159,6 +177,15 @@ route("GET", "/live", async (_m, q) => {
 route("GET", "/live/{eid}/box", async (m) => {
   try {
     return await data.fetchEspnBox(m.groups!.eid);
+  } catch (e) {
+    throw new ApiError(502, `ESPN summary unavailable: ${(e as Error).message}`);
+  }
+});
+route("GET", "/live/{eid}/periods", async (m, q) => {
+  if (!/^\d{1,12}$/.test(m.groups!.eid)) throw new ApiError(422, "bad event id");
+  const until = untilQ(q);
+  try {
+    return await pbp.fetchPeriods(m.groups!.eid, until);
   } catch (e) {
     throw new ApiError(502, `ESPN summary unavailable: ${(e as Error).message}`);
   }
@@ -187,10 +214,11 @@ route("PUT", "/music/settings", async (_m, _q, body) => {
 
 // ── Game Pulse ───────────────────────────────────────────────────────────────
 
-route("GET", "/pulse/{eid}", async (m) => {
+route("GET", "/pulse/{eid}", async (m, q) => {
   if (!/^\d{1,12}$/.test(m.groups!.eid)) throw new ApiError(422, "bad event id");
+  const until = untilQ(q);
   try {
-    return await pulse.build(m.groups!.eid, cache);
+    return await pulse.build(m.groups!.eid, cache, until);
   } catch (e) {
     if (e instanceof TypeError) throw new ApiError(404, `no game data for event ${m.groups!.eid}: ${e.message}`);
     throw new ApiError(502, `ESPN summary unavailable: ${(e as Error).message}`);

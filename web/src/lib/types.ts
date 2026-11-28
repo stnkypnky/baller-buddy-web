@@ -402,6 +402,9 @@ export interface GameBox {
   home?: BoxSide;
 }
 
+/** Box scores rebuilt from play-by-play: per-period lines, clutch, droughts. */
+export type { Drought, Line as PeriodLine, PeriodBox, PeriodPlayer, PeriodSide } from "../backend/nba/pbp";
+
 export interface NewsArticle {
   headline: string;
   description: string;

@@ -154,8 +154,8 @@ function scoreboard(url) {
     season: { type: 2, year: 2027 },
     status: { period, displayClock: clock, type: { state, shortDetail: state === "in" ? `${clock} - ${period}th` : state === "post" ? "Final" : "7:30 PM ET" } },
     competitions: [{ broadcasts: [{ names: ["ESPN"] }], competitors: [
-      { homeAway: "home", score: state === "pre" ? "0" : String(98 + i * 3), team: espnTeam(h), records: [{ summary: "20-12" }] },
-      { homeAway: "away", score: state === "pre" ? "0" : String(95 + i * 2), team: espnTeam(a), records: [{ summary: "18-14" }] },
+      { homeAway: "home", score: state === "pre" ? "0" : String(108 + i * 3), team: espnTeam(h), records: [{ summary: "20-12" }] },
+      { homeAway: "away", score: state === "pre" ? "0" : String(105 + i * 2), team: espnTeam(a), records: [{ summary: "18-14" }] },
     ] }],
   }));
   if (date && date !== today) return { day: { date }, season: { year: 2027 }, events: events.filter((e) => e.status.type.state === "pre").map((e) => ({ ...e, id: e.id + date.slice(-2) })) };

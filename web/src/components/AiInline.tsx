@@ -14,6 +14,7 @@ export function AiInline({
   focus,
   context,
   eventId,
+  until,
   disabled,
   resetKey,
   speakable,
@@ -25,6 +26,8 @@ export function AiInline({
   focus?: ChatRequest["focus"];
   context?: string;
   eventId?: string;
+  /** A replay's cutoff (game seconds elapsed): the recap stops there. */
+  until?: number | null;
   disabled?: boolean;
   resetKey?: string;
   speakable?: boolean;
@@ -79,7 +82,7 @@ export function AiInline({
                 disabled={disabled}
                 onClick={() => {
                   hush();
-                  run({ mode, focus, context, event_id: eventId, team_id: sel.team?.id, season: sel.season });
+                  run({ mode, focus, context, event_id: eventId, until: until ?? undefined, team_id: sel.team?.id, season: sel.season });
                 }}
               >
                 <Sparkles className="size-4" /> {turn ? "Regenerate" : cta}
