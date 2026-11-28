@@ -140,6 +140,56 @@ describe("services", () => {
     expect(data.combineDashboards({}, {})).toEqual({});
   });
 
+  it("adds nba.com's advanced numbers and weights them into Full Year", async () => {
+    const cache = new Cache({ persist: false });
+    const base = { ...dashRow(80, 9000), FGM: 3300, FGA: 7000, FG3M: 1000, FTA: 1500, AST: 2100, TOV: 1000 };
+    const adv = (poss: number, ortg: number, drtg: number, pace: number) =>
+      ({ GP: 0, POSS: poss, OFF_RATING: ortg, DEF_RATING: drtg, NET_RATING: ortg - drtg, PACE: pace, OREB_PCT: 0.25 });
+    serve([
+      [/MeasureType=Advanced.*SeasonType=Regular/, resultSet([adv(8000, 115, 110, 100)])],
+      [/MeasureType=Advanced.*SeasonType=Playoffs/, resultSet([adv(2000, 105, 100, 95)])],
+      [/MeasureType=Base.*SeasonType=Regular/, resultSet([base])],
+      [/MeasureType=Base.*SeasonType=Playoffs/, resultSet([{ ...base, GP: 20 }])],
+    ]);
+    const reg: any = await data.fetchDashboard(BOS, "2024-25", cache);
+    expect(reg).toMatchObject({ ortg: 115, drtg: 110, net: 5, pace: 100, oreb_pct: 25, tov_pct: 12.5, ast_to: 2.1 });
+    expect(reg.ts_pct).toBe(Math.round((1000 * 9000) / (2 * (7000 + 0.44 * 1500))) / 10);
+    expect(reg.efg_pct).toBe(Math.round((1000 * (3300 + 500)) / 7000) / 10);
+    expect(reg.ast_pct).toBe(Math.round((1000 * 2100) / 3300) / 10);
+
+    const po = await data.fetchDashboard(BOS, "2024-25", cache, config.SEASON_TYPE_PLAYOFFS);
+    const full: any = data.combineDashboards(reg, po);
+    expect(full.ortg).toBe(113); // (115·8000 + 105·2000) / 10000
+    expect(full.drtg).toBe(108);
+    expect(full.net).toBe(5);
+    expect(full.pace).toBe(99); // by games: (100·80 + 95·20) / 100
+  });
+
+  it("shows the basic numbers when the advanced split fails", async () => {
+    const cache = new Cache({ persist: false });
+    serve([[/MeasureType=Base/, resultSet([dashRow(10, 1100)])]]);
+    const d: any = await data.fetchDashboard(BOS, "2024-25", cache);
+    expect(d.pts).toBe(110);
+    expect(d.ortg).toBeNull();
+    expect(d.net).toBeNull();
+    expect(d.tov_pct).toBeNull();
+  });
+
+  it("joins each season's advanced numbers into the history", async () => {
+    const cache = new Cache({ persist: false });
+    const year = (y: string) => ({ YEAR: y, WINS: 50, LOSSES: 32, WIN_PCT: 0.61, PTS: 115, REB: 44, AST: 26, FG_PCT: 0.47, FG3_PCT: 0.37, FT_PCT: 0.8 });
+    serve([
+      ["teamyearbyyearstats", resultSet([year("1995-96"), year("2023-24"), year("2024-25")])],
+      [/leaguedashteamstats.*Season=2023-24/, resultSet([{ TEAM_ID: BOS, OFF_RATING: 122.2, DEF_RATING: 110.6, NET_RATING: 11.6, PACE: 97.2, TS_PCT: 0.611, EFG_PCT: 0.578, AST_TO: 2.31 }])],
+      [/leaguedashteamstats.*Season=2024-25/, resultSet([{ TEAM_ID: LAL, OFF_RATING: 114, DEF_RATING: 113 }])],
+    ]);
+    const rows = await services.teamHistoryAdvanced(BOS, cache);
+    expect(rows.map((r) => r.season)).toEqual(["1995-96", "2023-24", "2024-25"]);
+    expect(rows[0].ortg).toBeNull(); // before nba.com's advanced stats
+    expect(rows[1]).toMatchObject({ ortg: 122.2, drtg: 110.6, net: 11.6, pace: 97.2, ts_pct: 61.1, efg_pct: 57.8, ast_to: 2.31 });
+    expect(rows[2].ortg).toBeNull(); // team missing from that season's table
+  });
+
   it("skips playoff fetches early in the season", async () => {
     const cache = new Cache({ persist: false });
     const cur = config.currentSeason();

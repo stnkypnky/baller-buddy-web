@@ -2,7 +2,7 @@
  *  statsGet() (serialized + spaced), plus ESPN. Fetch bodies throw on failure
  *  so network errors are never cached (Cache.getOrFetch returns the fallback). */
 
-import { gameScore as advGameScore } from "../../../../shared/advanced";
+import { gameScore as advGameScore, astTo, efgPct, tsPct } from "../../../../shared/advanced";
 import type { Cache } from "../cache";
 import { cache as appCache, localIsoDate, Memo } from "../cache";
 import {
@@ -236,6 +236,21 @@ export function topPlayers(rows: LeaguePlayerRow[], field: string, minPerGame: [
 const TOT_KEYS = ["pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "plus_minus"] as const;
 type Totals = Record<(typeof TOT_KEYS)[number], number>;
 
+/** nba.com's possession-based numbers for the same split (they count
+ *  possessions from play-by-play, so ours would be off by a point or two). */
+export interface AdvTotals {
+  poss: number;
+  ortg: number;
+  drtg: number;
+  pace: number;
+  /** 0-100 */
+  oreb_pct: number;
+}
+
+/** nba.com mixes 0-1 fractions and 0-100 percentages across its advanced
+ *  columns; everything here is 0-100. */
+export const pct100 = (v: number | null | undefined) => (v == null ? null : round(Math.abs(v) <= 1.5 ? v * 100 : v, 1));
+
 export interface Dashboard {
   gp: number;
   pts: number;
@@ -248,13 +263,28 @@ export interface Dashboard {
   fg3_pct: number;
   ft_pct: number;
   plus_minus: number;
+  // Advanced: null when nba.com's advanced split didn't come back.
+  ortg: number | null;
+  drtg: number | null;
+  net: number | null;
+  pace: number | null;
+  ts_pct: number | null;
+  efg_pct: number | null;
+  /** turnovers per 100 possessions */
+  tov_pct: number | null;
+  oreb_pct: number | null;
+  /** share of made field goals that were assisted */
+  ast_pct: number | null;
+  ast_to: number | null;
   _tot: Totals;
+  _adv: AdvTotals | null;
 }
 
 /** Display dict (per-game + percentages) from raw season totals. Raw totals
- *  stay under "_tot" so Regular + Playoffs combine into Full Year. */
-function dashboardFromTotals(gp: number, tot: Totals): Dashboard {
+ *  stay under "_tot" (and "_adv") so Regular + Playoffs combine into Full Year. */
+function dashboardFromTotals(gp: number, tot: Totals, adv: AdvTotals | null): Dashboard {
   const g = Math.max(gp, 1);
+  const counting = { pts: tot.pts, fgm: tot.fgm, fga: tot.fga, tpm: tot.fg3m, fta: tot.fta, ast: tot.ast, tov: tot.tov };
   return {
     gp,
     pts: round(tot.pts / g, 1),
@@ -267,8 +297,30 @@ function dashboardFromTotals(gp: number, tot: Totals): Dashboard {
     fg3_pct: round((tot.fg3m / Math.max(tot.fg3a, 1)) * 100, 1),
     ft_pct: round((tot.ftm / Math.max(tot.fta, 1)) * 100, 1),
     plus_minus: round(tot.plus_minus / g, 1),
+    ortg: adv ? round(adv.ortg, 1) : null,
+    drtg: adv ? round(adv.drtg, 1) : null,
+    net: adv ? round(adv.ortg - adv.drtg, 1) : null,
+    pace: adv ? round(adv.pace, 1) : null,
+    ts_pct: tsPct(counting),
+    efg_pct: efgPct(counting),
+    tov_pct: adv?.poss ? round((100 * tot.tov) / adv.poss, 1) : null,
+    oreb_pct: adv ? round(adv.oreb_pct, 1) : null,
+    ast_pct: tot.fgm ? round((100 * tot.ast) / tot.fgm, 1) : null,
+    ast_to: astTo(counting),
     _tot: tot,
+    _adv: adv,
   };
+}
+
+/** Two splits' advanced numbers as one: ratings weighted by possessions,
+ *  pace and offensive-rebound share by games. */
+function combineAdv(a: AdvTotals | null, gpA: number, b: AdvTotals | null, gpB: number): AdvTotals | null {
+  if (!a || !b) return a && !b && !gpB ? a : b && !a && !gpA ? b : null;
+  const poss = a.poss + b.poss;
+  const byPoss = (k: "ortg" | "drtg") => (poss ? (a[k] * a.poss + b[k] * b.poss) / poss : 0);
+  const gp = gpA + gpB || 1;
+  const byGames = (k: "pace" | "oreb_pct") => (a[k] * gpA + b[k] * gpB) / gp;
+  return { poss, ortg: byPoss("ortg"), drtg: byPoss("drtg"), pace: byGames("pace"), oreb_pct: byGames("oreb_pct") };
 }
 
 type MaybeDash = Dashboard | Record<string, never>;
@@ -282,20 +334,21 @@ export function combineDashboards(reg: MaybeDash, playoffs: MaybeDash): MaybeDas
   const tot = Object.fromEntries(
     TOT_KEYS.map((k) => [k, (reg._tot?.[k] ?? 0) + (playoffs._tot?.[k] ?? 0)]),
   ) as Totals;
-  return dashboardFromTotals(reg.gp + playoffs.gp, tot);
+  return dashboardFromTotals(reg.gp + playoffs.gp, tot, combineAdv(reg._adv, reg.gp, playoffs._adv, playoffs.gp));
 }
 
 export function fetchDashboard(teamId: number, season: string, cache: Cache, seasonType: SeasonType = SEASON_TYPE_REGULAR): Promise<MaybeDash> {
   return cache.getOrFetch<MaybeDash>(
-    `dashboard_v2_${teamId}_${season}_${seasonType}`,
+    `dashboard_v3_${teamId}_${season}_${seasonType}`,
     async () => {
-      const j = await statsGet("teamdashboardbygeneralsplits", {
-        TeamID: teamId, LastNGames: "0", MeasureType: "Base", Month: "0", OpponentTeamID: 0,
+      const params = (measure: string) => ({
+        TeamID: teamId, LastNGames: "0", MeasureType: measure, Month: "0", OpponentTeamID: 0,
         PaceAdjust: "N", PerMode: "Totals", Period: "0", PlusMinus: "N", Rank: "N",
         Season: season, SeasonType: seasonType, DateFrom: "", DateTo: "", GameSegment: "",
         LeagueID: "00", Location: "", Outcome: "", PORound: "", SeasonSegment: "",
         ShotClockRange: "", VsConference: "", VsDivision: "",
       });
+      const j = await statsGet("teamdashboardbygeneralsplits", params("Base"));
       const r = resultSet(j)[0];
       if (!r) return {};
       const gp = int(r.GP);
@@ -305,7 +358,19 @@ export function fetchDashboard(teamId: number, season: string, cache: Cache, sea
         tov: num(r.TOV), fgm: num(r.FGM), fga: num(r.FGA), fg3m: num(r.FG3M), fg3a: num(r.FG3A),
         ftm: num(r.FTM), fta: num(r.FTA), plus_minus: num(r.PLUS_MINUS),
       };
-      return dashboardFromTotals(gp, tot);
+      // The advanced split is extra: without it the basic numbers still show.
+      let adv: AdvTotals | null = null;
+      try {
+        const a = resultSet(await statsGet("teamdashboardbygeneralsplits", params("Advanced")))[0];
+        const ortg = numOrNull(a?.OFF_RATING);
+        const drtg = numOrNull(a?.DEF_RATING);
+        if (ortg !== null && drtg !== null) {
+          adv = { poss: num(a.POSS), ortg, drtg, pace: num(a.PACE), oreb_pct: pct100(numOrNull(a.OREB_PCT)) ?? 0 };
+        }
+      } catch {
+        adv = null;
+      }
+      return dashboardFromTotals(gp, tot, adv);
     },
     { ttl: seasonTtl(season), fallback: {} },
   );
@@ -1420,6 +1485,9 @@ function dashLines(title: string, d: Dashboard) {
     `${title} (per game, ${d.gp} GP):`,
     `  PPG ${d.pts}  RPG ${d.reb}  APG ${d.ast}  SPG ${d.stl}  BPG ${d.blk}  TOV ${d.tov}`,
     `  FG% ${d.fg_pct}  3P% ${d.fg3_pct}  FT% ${d.ft_pct}  +/- ${d.plus_minus}`,
+    ...(d.ortg != null
+      ? [`  ORtg ${d.ortg}  DRtg ${d.drtg}  Net ${d.net}  Pace ${d.pace}  TS% ${d.ts_pct}  eFG% ${d.efg_pct}  TOV% ${d.tov_pct}  OREB% ${d.oreb_pct}`]
+      : []),
     "",
   ];
 }

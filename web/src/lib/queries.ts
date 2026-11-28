@@ -8,6 +8,7 @@ import type {
   GameBox,
   PeriodBox,
   GameStory,
+  HistoryAdvanced,
   HistoryRow,
   Leaders,
   LiveBoard,
@@ -87,6 +88,16 @@ export function useHistory(teamId?: number) {
     queryKey: ["history", teamId],
     queryFn: () => api<HistoryRow[]>(`/team/${teamId}/history`),
     enabled: !!teamId,
+  });
+}
+
+/** nba.com's advanced numbers for the same seasons as useHistory. A separate
+ *  request (one nba.com call per season) so the basic history never waits on it. */
+export function useHistoryAdvanced(teamId?: number, enabled = true) {
+  return useQuery({
+    queryKey: ["history-advanced", teamId],
+    queryFn: () => api<HistoryAdvanced[]>(`/team/${teamId}/history/advanced`),
+    enabled: !!teamId && enabled,
   });
 }
 

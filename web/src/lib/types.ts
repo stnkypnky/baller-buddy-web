@@ -77,6 +77,17 @@ export interface Dashboard {
   fg3_pct: number;
   ft_pct: number;
   plus_minus: number;
+  // Advanced (nba.com's possession counts); null if that split didn't load.
+  ortg: number | null;
+  drtg: number | null;
+  net: number | null;
+  pace: number | null;
+  ts_pct: number | null;
+  efg_pct: number | null;
+  tov_pct: number | null;
+  oreb_pct: number | null;
+  ast_pct: number | null;
+  ast_to: number | null;
 }
 
 export interface TeamGame {
@@ -176,6 +187,19 @@ export interface HistoryRow {
   fg_pct: number;
   fg3_pct: number;
   ft_pct: number;
+}
+
+/** One season's advanced numbers from nba.com's league table; null before
+ *  1996-97 or when it didn't load. */
+export interface HistoryAdvanced {
+  season: string;
+  ortg: number | null;
+  drtg: number | null;
+  net: number | null;
+  pace: number | null;
+  ts_pct: number | null;
+  efg_pct: number | null;
+  ast_to: number | null;
 }
 
 export interface PlayerProfile {

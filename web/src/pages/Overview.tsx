@@ -24,7 +24,22 @@ import { seasonTypeLabel, useLeaders, useOverview, useSelection } from "../lib/q
 import { useApp } from "../lib/store";
 import type { Dashboard, SeasonType, Standing, Team, TeamGame } from "../lib/types";
 
-const KPIS: { key: keyof Dashboard; label: string; field: string; fmt: (v: number) => string; lowerBetter?: boolean; pct?: boolean }[] = [
+type KpiDef = {
+  key: keyof Dashboard;
+  label: string;
+  /** column in the league table the rank comes from */
+  field: string;
+  fmt: (v: number) => string;
+  lowerBetter?: boolean;
+  pct?: boolean;
+  /** neither end is better (pace): the rank shows without good/bad colours */
+  neutral?: boolean;
+  tip?: string;
+};
+
+const pctFmt = (v: number) => `${v.toFixed(1)}%`;
+
+const KPIS: KpiDef[] = [
   { key: "pts", label: "Points", field: "PTS", fmt: (v) => v.toFixed(1) },
   { key: "reb", label: "Rebounds", field: "REB", fmt: (v) => v.toFixed(1) },
   { key: "ast", label: "Assists", field: "AST", fmt: (v) => v.toFixed(1) },
@@ -37,12 +52,41 @@ const KPIS: { key: keyof Dashboard; label: string; field: string; fmt: (v: numbe
   { key: "tov", label: "Turnovers", field: "TOV", fmt: (v) => v.toFixed(1), lowerBetter: true },
 ];
 
+// Ranked against nba.com's league-wide advanced table (the same numbers as the Stats page's league profile).
+const ADV_KPIS: KpiDef[] = [
+  { key: "net", label: "Net Rating", field: "NET_RATING", fmt: (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`, tip: "Point differential per 100 possessions" },
+  { key: "ortg", label: "Off Rating", field: "OFF_RATING", fmt: (v) => v.toFixed(1), tip: "Points scored per 100 possessions" },
+  { key: "drtg", label: "Def Rating", field: "DEF_RATING", fmt: (v) => v.toFixed(1), lowerBetter: true, tip: "Points allowed per 100 possessions (lower is better)" },
+  { key: "pace", label: "Pace", field: "PACE", fmt: (v) => v.toFixed(1), neutral: true, tip: "Possessions per 48 minutes (#1 is the fastest)" },
+  { key: "ts_pct", label: "True Shooting", field: "TS_PCT", fmt: pctFmt, pct: true, tip: "Scoring efficiency counting threes and free throws" },
+  { key: "efg_pct", label: "Effective FG%", field: "EFG_PCT", fmt: pctFmt, pct: true, tip: "Field-goal % with a three worth one and a half makes" },
+  { key: "tov_pct", label: "Turnover %", field: "TM_TOV_PCT", fmt: pctFmt, pct: true, lowerBetter: true, tip: "Turnovers per 100 possessions (lower is better)" },
+  { key: "oreb_pct", label: "Off Rebound %", field: "OREB_PCT", fmt: pctFmt, pct: true, tip: "Share of its own misses the team rebounds" },
+  { key: "ast_pct", label: "Assist %", field: "AST_PCT", fmt: pctFmt, pct: true, tip: "Share of made field goals that were assisted" },
+  { key: "ast_to", label: "Assist / TO", field: "AST_TO", fmt: (v) => v.toFixed(2), tip: "Assists per turnover" },
+];
+
+/** Each KPI's league rank for a team: 1 is the best (or, for neutral ones, the highest). */
+function rankKpis(kpis: KpiDef[], rows: Record<string, number>[] | undefined, teamId: number | undefined) {
+  const out: Record<string, number> = {};
+  if (!rows || teamId == null) return out;
+  for (const k of kpis) {
+    const have = rows.filter((r) => typeof r[k.field] === "number");
+    const sorted = [...have].sort((a, b) => (k.lowerBetter ? a[k.field] - b[k.field] : b[k.field] - a[k.field]));
+    const idx = sorted.findIndex((r) => r.team_id === teamId);
+    if (idx >= 0) out[k.key] = idx + 1;
+  }
+  return out;
+}
+
 export default function OverviewPage() {
   const sel = useSelection();
   const { seasonType, setSeasonType } = useApp();
   const { data, isLoading, error, refetch } = useOverview(sel.team?.id, sel.season);
   const leaders = useLeaders(sel.season);
   const [story, setStory] = useState<StoryTarget | null>(null);
+  const [view, setView] = useState<"basic" | "advanced">("basic");
+  const kpis = view === "advanced" ? ADV_KPIS : KPIS;
 
   const dash = data?.dash[seasonType] as Dashboard | undefined;
   const games: TeamGame[] = useMemo(() => {
@@ -54,16 +98,9 @@ export default function OverviewPage() {
 
   // League rank per KPI (regular season only — leaders are regular-season stats)
   const ranks = useMemo(() => {
-    const rows = leaders.data?.Base;
-    if (!rows || !sel.team || seasonType !== "regular") return {};
-    const out: Record<string, number> = {};
-    for (const k of KPIS) {
-      const sorted = [...rows].sort((a, b) => (k.lowerBetter ? a[k.field] - b[k.field] : b[k.field] - a[k.field]));
-      const idx = sorted.findIndex((r) => r.team_id === sel.team!.id);
-      if (idx >= 0) out[k.key] = idx + 1;
-    }
-    return out;
-  }, [leaders.data, sel.team, seasonType]);
+    if (seasonType !== "regular") return {};
+    return view === "advanced" ? rankKpis(ADV_KPIS, leaders.data?.Advanced, sel.team?.id) : rankKpis(KPIS, leaders.data?.Base, sel.team?.id);
+  }, [leaders.data, sel.team, seasonType, view]);
 
   if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
   const team = sel.team;
@@ -78,8 +115,23 @@ export default function OverviewPage() {
       <div className="grid grid-cols-12 gap-5">
         <Item className="col-span-12 xl:col-span-8">
           <Panel className="@container p-5">
-            <SectionTitle right={<span className="text-xs text-muted">{dash?.gp ? `${dash.gp} game${dash.gp === 1 ? "" : "s"}` : ""}</span>}>
-              {seasonTypeLabel[seasonType]} averages
+            <SectionTitle
+              right={
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-muted">{dash?.gp ? `${dash.gp} game${dash.gp === 1 ? "" : "s"}` : ""}</span>
+                  <Segmented
+                    size="sm"
+                    value={view}
+                    onChange={setView}
+                    options={[
+                      { value: "basic", label: "Basic" },
+                      { value: "advanced", label: "Advanced" },
+                    ]}
+                  />
+                </div>
+              }
+            >
+              {seasonTypeLabel[seasonType]} {view === "advanced" ? "advanced" : "averages"}
             </SectionTitle>
             {isLoading ? (
               <div className="grid grid-cols-5 gap-3 @max-[700px]:grid-cols-2">
@@ -90,8 +142,8 @@ export default function OverviewPage() {
             ) : dash && "pts" in dash ? (
               // Five across needs room; narrower (tablet upright with the menu open, phones) goes two across.
               <div className="grid grid-cols-5 gap-3 @max-[700px]:grid-cols-2">
-                {KPIS.map((k, i) => (
-                  <Kpi key={k.key} label={k.label} value={dash[k.key] as number} fmt={k.fmt} rank={ranks[k.key]} index={i} />
+                {kpis.map((k, i) => (
+                  <Kpi key={k.key} label={k.label} value={dash[k.key] as number | null} fmt={k.fmt} rank={ranks[k.key]} neutral={k.neutral} tip={k.tip} index={i} />
                 ))}
               </div>
             ) : (
@@ -245,9 +297,25 @@ function Badge({ children, strong }: { children: React.ReactNode; strong?: boole
   );
 }
 
-function Kpi({ label, value, fmt, rank, index }: { label: string; value: number; fmt: (v: number) => string; rank?: number; index: number }) {
-  const elite = rank != null && rank <= 5;
-  return (
+function Kpi({
+  label,
+  value,
+  fmt,
+  rank,
+  neutral,
+  tip,
+  index,
+}: {
+  label: string;
+  value: number | null | undefined;
+  fmt: (v: number) => string;
+  rank?: number;
+  neutral?: boolean;
+  tip?: string;
+  index: number;
+}) {
+  const elite = !neutral && rank != null && rank <= 5;
+  const tile = (
     <motion.div
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
@@ -261,12 +329,13 @@ function Kpi({ label, value, fmt, rank, index }: { label: string; value: number;
         <AnimatedNumber value={value} format={fmt} />
       </div>
       {rank != null && (
-        <div className={cx("mt-2 text-[11px] font-semibold tabular", elite ? "text-team-text" : rank >= 25 ? "text-loss/80" : "text-faint")}>
+        <div className={cx("mt-2 text-[11px] font-semibold tabular", elite ? "text-team-text" : !neutral && rank >= 25 ? "text-loss/80" : "text-faint")}>
           #{rank} in NBA
         </div>
       )}
     </motion.div>
   );
+  return tip ? <Tip label={tip}>{tile}</Tip> : tile;
 }
 
 function NextGame({ data, loading }: { data?: import("../lib/types").UpcomingGame | null; loading: boolean }) {

@@ -33,6 +33,7 @@ const SIZES = Object.fromEntries(Object.entries(ALL_SIZES).filter(([k]) => !proc
 // Things to open on a route, each screenshotted and checked like a page.
 const OPEN = {
   "/": [
+    ["advanced", async (p) => p.locator("main button:has-text('Advanced')").first().click()],
     // a logged game (tonight's "box score soon" row opens Game Pulse instead)
     ["story", async (p) => p.locator("main table tbody tr").filter({ hasNotText: /soon/i }).first().click()],
     ["box", async (p) => p.getByRole("button", { name: "Box score" }).first().click()],
@@ -42,6 +43,8 @@ const OPEN = {
     ["typepicker", async (p) => p.locator("main button:has-text('News type')").first().click()],
     ["injuries", async (p) => p.locator("[data-radix-popper-content-wrapper] button:has-text('Injuries')").first().click()],
   ],
+  // one nba.com request per season, spaced out: wait for the charts
+  "/trends": [["advanced", async (p) => (await p.locator("main button:has-text('Advanced')").first().click(), await p.locator("main .recharts-surface").first().waitFor({ timeout: 30000 }))]],
   "/live": [["game", async (p) => p.locator("main button:has-text('Final')").first().click()]],
   "/ai": [
     ["typed", async (p) => p.locator("textarea").fill("Who has been better over the last ten games, the Celtics or the Knicks, and what changed in their rotations?")],

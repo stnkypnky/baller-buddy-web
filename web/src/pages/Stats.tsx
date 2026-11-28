@@ -2,10 +2,15 @@ import { motion } from "motion/react";
 import { useMemo } from "react";
 import { cx, Empty, ErrorState, Item, Panel, SectionTitle, Skeleton, Stagger, TeamLogo, Tip } from "../components/ui";
 import { pyFormat } from "../lib/format";
-import { useHistory, useLeaders, useOverview, useSelection } from "../lib/queries";
-import type { Dashboard, HistoryRow } from "../lib/types";
+import { useHistory, useHistoryAdvanced, useLeaders, useOverview, useSelection } from "../lib/queries";
+import type { Dashboard, HistoryAdvanced, HistoryRow } from "../lib/types";
 
-const SPLIT_ROWS: { key: keyof Dashboard; label: string; pct?: boolean; signed?: boolean }[] = [
+/** A season's basic line plus, once loaded, its advanced numbers. */
+type SeasonRow = HistoryRow & Partial<Omit<HistoryAdvanced, "season">>;
+
+type SplitRow = { key: keyof Dashboard; label: string; pct?: boolean; signed?: boolean; digits?: number };
+
+const SPLIT_ROWS: SplitRow[] = [
   { key: "gp", label: "Games" },
   { key: "pts", label: "Points" },
   { key: "reb", label: "Rebounds" },
@@ -19,7 +24,26 @@ const SPLIT_ROWS: { key: keyof Dashboard; label: string; pct?: boolean; signed?:
   { key: "plus_minus", label: "+/-", signed: true },
 ];
 
-const HIST_COLS: { key: keyof HistoryRow; label: string; fmt: (r: HistoryRow) => string }[] = [
+const ADV_SPLIT_ROWS: SplitRow[] = [
+  { key: "net", label: "Net rating", signed: true },
+  { key: "ortg", label: "Off rating" },
+  { key: "drtg", label: "Def rating" },
+  { key: "pace", label: "Pace" },
+  { key: "ts_pct", label: "TS%", pct: true },
+  { key: "efg_pct", label: "eFG%", pct: true },
+  { key: "tov_pct", label: "TOV%", pct: true },
+  { key: "oreb_pct", label: "OREB%", pct: true },
+  { key: "ast_pct", label: "AST%", pct: true },
+  { key: "ast_to", label: "AST/TO", digits: 2 },
+];
+
+const splitCell = (r: SplitRow, v: number | null | undefined) =>
+  v == null ? "—" : r.pct ? `${v.toFixed(1)}%` : r.signed ? `${v > 0 ? "+" : ""}${v.toFixed(1)}` : r.key === "gp" ? v : v.toFixed(r.digits ?? 1);
+
+/** A season's number; a dash when nba.com has none (before 1996-97), "…" while it loads. */
+const opt = (v: number | null | undefined, f: (v: number) => string) => (v === undefined ? "…" : v === null ? "—" : f(v));
+
+const HIST_COLS: { key: keyof SeasonRow; label: string; fmt: (r: SeasonRow) => string; lowerBetter?: boolean }[] = [
   { key: "wins", label: "W", fmt: (r) => String(r.wins) },
   { key: "losses", label: "L", fmt: (r) => String(r.losses) },
   { key: "win_pct", label: "Win%", fmt: (r) => r.win_pct.toFixed(3) },
@@ -29,13 +53,24 @@ const HIST_COLS: { key: keyof HistoryRow; label: string; fmt: (r: HistoryRow) =>
   { key: "fg_pct", label: "FG%", fmt: (r) => r.fg_pct.toFixed(1) },
   { key: "fg3_pct", label: "3P%", fmt: (r) => r.fg3_pct.toFixed(1) },
   { key: "ft_pct", label: "FT%", fmt: (r) => r.ft_pct.toFixed(1) },
+  { key: "ortg", label: "ORtg", fmt: (r) => opt(r.ortg, (v) => v.toFixed(1)) },
+  { key: "drtg", label: "DRtg", fmt: (r) => opt(r.drtg, (v) => v.toFixed(1)), lowerBetter: true },
+  { key: "net", label: "Net", fmt: (r) => opt(r.net, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`) },
+  { key: "ts_pct", label: "TS%", fmt: (r) => opt(r.ts_pct, (v) => v.toFixed(1)) },
 ];
 
 export default function StatsPage() {
   const sel = useSelection();
   const ov = useOverview(sel.team?.id, sel.season);
   const hist = useHistory(sel.team?.id);
+  const histAdv = useHistoryAdvanced(sel.team?.id);
   const leaders = useLeaders(sel.season);
+  const seasons: SeasonRow[] = useMemo(() => {
+    // A failed advanced request shows dashes rather than loading forever.
+    const bySeason = new Map((histAdv.data ?? []).map((a) => [a.season, a]));
+    const none = histAdv.isError ? { ortg: null, drtg: null, net: null, pace: null, ts_pct: null, efg_pct: null, ast_to: null } : {};
+    return (hist.data ?? []).map((r) => ({ ...none, ...bySeason.get(r.season), ...r }));
+  }, [hist.data, histAdv.data, histAdv.isError]);
 
   const profile = useMemo(() => {
     const L = leaders.data;
@@ -51,14 +86,14 @@ export default function StatsPage() {
 
   const best = useMemo(() => {
     // partial seasons (e.g. 1 game in) would "win" columns like fewest losses
-    const rows = (hist.data ?? []).filter((r) => r.wins + r.losses >= 41);
-    const out: Partial<Record<keyof HistoryRow, number>> = {};
+    const rows = seasons.filter((r) => r.wins + r.losses >= 41);
+    const out: Partial<Record<keyof SeasonRow, number>> = {};
     for (const c of HIST_COLS) {
-      const vals = rows.map((r) => r[c.key] as number);
-      out[c.key] = c.key === "losses" ? Math.min(...vals) : Math.max(...vals);
+      const vals = rows.map((r) => r[c.key]).filter((v): v is number => typeof v === "number");
+      if (vals.length) out[c.key] = c.key === "losses" || c.lowerBetter ? Math.min(...vals) : Math.max(...vals);
     }
     return out;
-  }, [hist.data]);
+  }, [seasons]);
 
   return (
     <Stagger className="space-y-5">
@@ -89,20 +124,28 @@ export default function StatsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {SPLIT_ROWS.map((r) => (
-                    <tr key={r.key} className="border-t border-line/50">
-                      <td className="py-2 text-muted">{r.label}</td>
-                      {(["regular", "playoffs", "full"] as const).map((s) => {
-                        const d = ov.data?.dash[s] as Dashboard | undefined;
-                        const v = d && r.key in d ? (d[r.key] as number) : undefined;
-                        return (
-                          <td key={s} className={cx("py-2 text-right", s === "regular" ? "font-semibold" : "text-fg/80")}>
-                            {v == null ? "—" : r.pct ? `${v.toFixed(1)}%` : r.signed ? `${v > 0 ? "+" : ""}${v.toFixed(1)}` : r.key === "gp" ? v : v.toFixed(1)}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
+                  {[...SPLIT_ROWS, null, ...ADV_SPLIT_ROWS].map((r) =>
+                    r === null ? (
+                      <tr key="adv" className="border-t border-line/50">
+                        <td colSpan={4} className="eyebrow pt-4 pb-1.5 text-team-text">
+                          Advanced
+                        </td>
+                      </tr>
+                    ) : (
+                      <tr key={r.key} className="border-t border-line/50">
+                        <td className="py-2 text-muted">{r.label}</td>
+                        {(["regular", "playoffs", "full"] as const).map((s) => {
+                          const d = ov.data?.dash[s] as Dashboard | undefined;
+                          const v = d && r.key in d ? (d[r.key] as number | null) : undefined;
+                          return (
+                            <td key={s} className={cx("py-2 text-right", s === "regular" ? "font-semibold" : "text-fg/80")}>
+                              {splitCell(r, v)}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ),
+                  )}
                 </tbody>
               </table>
             )}
@@ -175,7 +218,7 @@ export default function StatsPage() {
                 </tr>
               </thead>
               <tbody>
-                {[...(hist.data ?? [])].reverse().map((r) => (
+                {[...seasons].reverse().map((r) => (
                   <tr key={r.season} className="border-t border-line/50 transition-colors hover:bg-white/[0.03]">
                     <td className="py-2.5 font-semibold">{r.season}</td>
                     {HIST_COLS.map((c) => (

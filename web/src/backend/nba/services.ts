@@ -19,7 +19,31 @@ import { ESPN_IDS, getTeamAbbr, getTeamName } from "./teams";
 
 /** Drop the raw totals (internal, only needed for combining splits). */
 function publicDash(d: MaybeDash | null | undefined) {
-  return Object.fromEntries(Object.entries(d ?? {}).filter(([k]) => k !== "_tot"));
+  return Object.fromEntries(Object.entries(d ?? {}).filter(([k]) => !k.startsWith("_")));
+}
+
+/** nba.com's advanced numbers for each of the team's recent seasons (the same
+ *  seasons as fetchHistory), from the league-wide table: one request per
+ *  season, shared by all 30 teams. Before 1996-97 there are none: nulls. */
+export async function teamHistoryAdvanced(teamId: number, cache: Cache, seasons = 6) {
+  const rows = await data.fetchHistory(teamId, cache, seasons);
+  return Promise.all(
+    rows.map(async (r) => {
+      const league = seasonStartYear(r.season) >= 1996 ? await data.fetchLeagueTeamStats(r.season, "Advanced", cache).catch(() => []) : [];
+      const a = league.find((x) => x.team_id === teamId);
+      const v = (k: string) => (a && typeof a[k] === "number" ? round(a[k] as number, 1) : null);
+      return {
+        season: r.season,
+        ortg: v("OFF_RATING"),
+        drtg: v("DEF_RATING"),
+        net: v("NET_RATING"),
+        pace: v("PACE"),
+        ts_pct: data.pct100(a?.TS_PCT as number | undefined),
+        efg_pct: data.pct100(a?.EFG_PCT as number | undefined),
+        ast_to: a && typeof a.AST_TO === "number" ? round(a.AST_TO, 2) : null,
+      };
+    }),
+  );
 }
 
 async function poDashboard(teamId: number, season: string, cache: Cache): Promise<MaybeDash> {
@@ -109,7 +133,7 @@ const inTeamLog = (games: data.TeamGame[], f: data.RecentFinal, teamId: number) 
 export async function teamOverview(teamId: number, season: string, cache: Cache) {
   const finals = (await recentFinals(season, teamId)).filter(countedFinal);
   const teamKeys = (k: string) =>
-    k === `standings_all_${season}` || k.startsWith(`games_v3_${teamId}_${season}_`) || k.startsWith(`dashboard_v2_${teamId}_${season}_`);
+    k === `standings_all_${season}` || k.startsWith(`games_v3_${teamId}_${season}_`) || k.startsWith(`dashboard_v3_${teamId}_${season}_`);
   const regKey = `games_v3_${teamId}_${season}_${SEASON_TYPE_REGULAR}`;
   await expireForFinals(cache, regKey, finals, false, teamKeys);
 

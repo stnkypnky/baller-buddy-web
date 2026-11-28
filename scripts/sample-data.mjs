@@ -40,13 +40,20 @@ function standings() {
   return rs(["TeamID", "Conference", "PlayoffRank", "WINS", "LOSSES", "WinPCT", "ConferenceGamesBack", "strCurrentStreak", "L10", "HOME", "ROAD"], rows);
 }
 
-function teamStats(measure) {
+// Each season reshuffles who's good, so the Trends page's advanced lines move.
+function teamStats(measure, season) {
+  const shift = (parseInt(season ?? "2026", 10) * 7) % 30;
   const headers = measure === "Advanced"
-    ? ["TEAM_ID", "TEAM_NAME", "GP", "NET_RATING", "OFF_RATING", "DEF_RATING", "PACE", "TS_PCT", "EFG_PCT", "REB_PCT", "AST_TO"]
+    ? ["TEAM_ID", "TEAM_NAME", "GP", "NET_RATING", "OFF_RATING", "DEF_RATING", "PACE", "TS_PCT", "EFG_PCT", "REB_PCT", "AST_TO", "TM_TOV_PCT", "OREB_PCT", "AST_PCT"]
     : ["TEAM_ID", "TEAM_NAME", "GP", "PTS", "REB", "AST", "FG_PCT", "FG3_PCT", "STL", "BLK", "TOV"];
-  return rs(headers, TEAMS.map(([id], i) => measure === "Advanced"
-    ? { TEAM_ID: id, GP: 40, NET_RATING: r1(-10 + (i * 0.7)), OFF_RATING: r1(108 + (i % 9)), DEF_RATING: r1(110 - (i % 7)), PACE: r1(97 + (i % 6)), TS_PCT: 0.55 + (i % 8) / 100, EFG_PCT: 0.52 + (i % 7) / 100, REB_PCT: 0.48 + (i % 5) / 100, AST_TO: 1.6 + (i % 6) / 10 }
-    : { TEAM_ID: id, GP: 40, PTS: r1(105 + (i % 14)), REB: r1(41 + (i % 6)), AST: r1(23 + (i % 8)), FG_PCT: 0.44 + (i % 6) / 100, FG3_PCT: 0.34 + (i % 5) / 100, STL: r1(6.5 + (i % 4) / 2), BLK: r1(4.2 + (i % 5) / 3), TOV: r1(12 + (i % 5) / 2) }));
+  return rs(headers, TEAMS.map(([id], t) => {
+    const i = (t + shift) % 30;
+    const ortg = r1(108 + (i % 9) * 1.3);
+    const drtg = r1(116 - (i % 7) * 1.2);
+    return measure === "Advanced"
+      ? { TEAM_ID: id, GP: 40, NET_RATING: r1(ortg - drtg), OFF_RATING: ortg, DEF_RATING: drtg, PACE: r1(96.5 + (i % 6) * 0.8), TS_PCT: 0.55 + (i % 8) / 100, EFG_PCT: 0.52 + (i % 7) / 100, REB_PCT: 0.48 + (i % 5) / 100, AST_TO: r1(1.6 + (i % 6) / 10), TM_TOV_PCT: r1(11.5 + (i % 6) / 2), OREB_PCT: 0.24 + (i % 7) / 100, AST_PCT: 0.56 + (i % 9) / 100 }
+      : { TEAM_ID: id, GP: 40, PTS: r1(105 + (i % 14)), REB: r1(41 + (i % 6)), AST: r1(23 + (i % 8)), FG_PCT: 0.44 + (i % 6) / 100, FG3_PCT: 0.34 + (i % 5) / 100, STL: r1(6.5 + (i % 4) / 2), BLK: r1(4.2 + (i % 5) / 3), TOV: r1(12 + (i % 5) / 2) };
+  }));
 }
 
 function players(url) {
@@ -69,7 +76,10 @@ function roster(url) {
   return rs(["TeamID", "PLAYER", "PLAYER_ID", "POSITION", "HOW_ACQUIRED"], NAMES.map((n, i) => ({ TeamID: team, PLAYER: n, PLAYER_ID: 1628369 + i, POSITION: POS[i], HOW_ACQUIRED: i === 3 ? "Traded from WAS on 06/22/23" : "Draft" })));
 }
 
-function dashboard() {
+function dashboard(url) {
+  if (qs(url).get("MeasureType") === "Advanced") {
+    return rs(["GP", "OFF_RATING", "DEF_RATING", "NET_RATING", "PACE", "POSS", "OREB_PCT", "TM_TOV_PCT", "TS_PCT", "EFG_PCT"], [{ GP: 40, OFF_RATING: 119.4, DEF_RATING: 110.6, NET_RATING: 8.8, PACE: 98.3, POSS: 3952, OREB_PCT: 0.284, TM_TOV_PCT: 12.1, TS_PCT: 0.596, EFG_PCT: 0.555 }]);
+  }
   return rs(["GP", "PTS", "REB", "AST", "STL", "BLK", "TOV", "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA", "PLUS_MINUS"], [{ GP: 40, PTS: 4720, REB: 1810, AST: 1050, STL: 280, BLK: 230, TOV: 480, FGM: 1720, FGA: 3720, FG3M: 690, FG3A: 1860, FTM: 590, FTA: 720, PLUS_MINUS: 360 }]);
 }
 
@@ -212,7 +222,7 @@ export function sampleFor(url) {
   const ep = u.pathname.split("/").pop();
   if (u.hostname === "stats.nba.com") {
     const map = {
-      leaguestandingsv3: standings, leaguedashteamstats: () => teamStats(qs(url).get("MeasureType")),
+      leaguestandingsv3: standings, leaguedashteamstats: () => teamStats(qs(url).get("MeasureType"), qs(url).get("Season")),
       leaguedashplayerstats: players, commonteamroster: roster, teamdashboardbygeneralsplits: dashboard,
       teamyearbyyearstats: history, teamgamelogs: gamelogs, teamgamelog: gamelogs, leaguegamelog: leagueGamelog,
       playergamelog: playerGamelog, shotchartdetail: shots, commonplayerinfo: bio, draftcombineplayeranthro: anthro,

@@ -121,6 +121,7 @@ route("GET", "/team/{id}/overview", (m, q) => services.teamOverview(team(m.group
 route("GET", "/team/{id}/roster", (m, q) => services.teamRoster(team(m.groups!.id), seasonQ(q), cache));
 route("GET", "/team/{id}/absences", (m, q) => services.absenceNotes(team(m.groups!.id), seasonQ(q), cache));
 route("GET", "/team/{id}/history", (m) => data.fetchHistory(team(m.groups!.id), cache));
+route("GET", "/team/{id}/history/advanced", (m) => services.teamHistoryAdvanced(team(m.groups!.id), cache));
 route("GET", "/team/{id}/context", async (m, q) => ({ context: await services.teamContext(team(m.groups!.id), seasonQ(q), cache) }));
 route("POST", "/team/{id}/refresh", async (m, q) => {
   await services.forceRefresh(cache, seasonQ(q), team(m.groups!.id));
